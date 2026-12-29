@@ -465,6 +465,31 @@ body::before {
   animation: fadeIn var(--duration-fast) var(--ease-default);
 }
 
+.cmi-from-order {
+  color: var(--cmi-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
+.cmi-link-note {
+  margin: 0 0 var(--sp-5);
+  padding: var(--sp-3) var(--sp-4);
+  border-left: 3px solid var(--cmi-info);
+  border-radius: var(--radius-sm);
+  background: rgba(49, 102, 174, 0.08);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.cmi-link-note[data-type="warning"] {
+  border-left-color: var(--cmi-orange);
+  background: rgba(245, 146, 49, 0.1);
+}
+
+.cmi-link-note[hidden] {
+  display: none;
+}
+
 .cmi-help-text {
   display: block;
   font-size: var(--fs-xs);

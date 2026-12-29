@@ -52,6 +52,20 @@ python3 -m http.server 3000
 
 Then open [http://localhost:3000](http://localhost:3000) in your browser.
 
+### Opened from an order's own link
+
+Staff copy a link from the Deal in NextGen: `https://dano-27.github.io/fello-dcr/?r=<token>`.
+
+- The token is taken out of the address at once and kept in memory only. It goes to NextGen to fill the form in, and to the Command Center with the submission (`linkToken`). Never log it or store it.
+- Filled-in fields say "from your order" and can be changed. With an old link, or when NextGen can't be reached, the form opens empty and works as without a link.
+- Every submission has `formVersion`, `fieldsSent` and `filesSent`, so that staff see when something got lost. Change `FORM_VERSION` in `app.js` when the fields change, and `?v=` in `index.html` with every release.
+
+Test it without touching a real server (needs Chrome):
+
+```bash
+node --test scripts/form-link.test.js
+```
+
 ## Project Structure
 
 ```
@@ -63,7 +77,8 @@ fello-dcr/
 ├── google-apps-script.js   # Google Sheets fallback receiver (deployed separately in Apps Script)
 └── scripts/
     ├── secret-scan.js      # Zero-dependency secret scan (runs in CI)
-    └── secret-scan.test.js # Scanner self-test (node --test)
+    ├── secret-scan.test.js # Scanner self-test (node --test)
+    └── form-link.test.js   # The form in a real Chrome, against stubs (node --test)
 ```
 
 ## Secrets
