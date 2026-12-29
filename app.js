@@ -13,6 +13,11 @@
   // ═══════════════════════════════════════════════════════════════════════════
 
   const COMMAND_CENTER_URL = 'https://fellostarlinkcommandcenter-production.up.railway.app';
+  // NextGen's API, asked only when the form is opened from an order's own link (FCCV-114)
+  const PREFILL_URL = 'https://ims-v4-migration-prod-876702752852.us-east4.run.app/api/nextgen/config-request-form';
+  const PREFILL_TIMEOUT = 8000;                     // 8 seconds
+  // Sent with each request, so that staff can tell which form it came from. Change it when the fields change.
+  const FORM_VERSION = '2026-12-29.1';
   const STORAGE_KEY = 'fello_cmi_draft_v2';
   const TOTAL_STEPS = 6;
   const SUBMIT_ENDPOINT = '/api/cmi/submit';
@@ -20,6 +25,26 @@
   const MAX_FILE_SIZE_IMAGE = 2 * 1024 * 1024;     // 2 MB
   const AUTOSAVE_DELAY = 1000;                      // 1 second debounce
   const TOAST_DURATION = 4000;                      // 4 seconds
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // THE ORDER'S OWN LINK (?r=<token>)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Takes the token out of the address before anything else runs. It opens the customer's details, so it is kept in
+   * this variable only: not in the address, not in the draft, never in a log or a message. It goes to NextGen for the
+   * prefill and to the Command Center with the submission, and nowhere else.
+   */
+  const link = (() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('r')) return { opened: false, token: null };
+
+    const token = url.searchParams.get('r');
+    url.searchParams.delete('r');
+    window.history.replaceState(window.history.state, '', url);
+
+    return { opened: true, token: /^[A-Za-z0-9_-]{1,200}$/.test(token) ? token : null };
+  })();
 
   // ═══════════════════════════════════════════════════════════════════════════
   // STATE
@@ -443,6 +468,95 @@
 
     // Also render in main selectedApps list for review
     renderSelectedApps();
+  };
+
+  /** "2027-01-05" → "Jan 5, 2027", the same day in every time zone. */
+  const formatDay = (day) => {
+    const date = new Date(`${day}T12:00:00Z`);
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+  };
+
+  /** Fills one field from the order and says so in its label, until the customer changes it. */
+  const fillFromOrder = (selector, value) => {
+    const field = $(selector);
+    // What the customer typed while the order was being read stays.
+    if (!field || !value || field.value) return false;
+
+    field.value = value;
+    removeFieldError(field);
+
+    const mark = document.createElement('span');
+    mark.className = 'cmi-from-order';
+    mark.textContent = ' · from your order';
+    $(`label[for="${field.id}"]`)?.append(mark);
+    field.addEventListener('input', () => { mark.hidden = field.value !== value; });
+
+    return true;
+  };
+
+  const showLinkNote = (message, type = 'info') => {
+    const note = $('#linkNote');
+    if (!note) return;
+    note.textContent = message;
+    note.dataset.type = type;
+    note.hidden = false;
+  };
+
+  /** Opened from an order's own link: fills in what NextGen knows. The form works the same without it. */
+  const prefillFromLink = async () => {
+    if (!link.opened) return;
+
+    const failed = 'We couldn\'t load your order details just now. Please fill in the form yourself.';
+    const oldLink = 'This link is no longer active. You can still fill in the form yourself, or ask Fello for a new link.';
+
+    if (!link.token) {
+      showLinkNote(oldLink, 'warning');
+      return;
+    }
+
+    showLinkNote('Loading your order details…');
+
+    let order;
+    try {
+      const resp = await fetch(PREFILL_URL, {
+        headers: { 'Accept': 'application/json', 'Authorization': `Bearer ${link.token}` },
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(PREFILL_TIMEOUT),
+      });
+      if (!resp.ok) {
+        showLinkNote(resp.status === 404 ? oldLink : failed, 'warning');
+        return;
+      }
+      order = await resp.json();
+    } catch (_) {
+      showLinkNote(failed, 'warning');
+      return;
+    }
+
+    const text = (value) => (typeof value === 'string' ? value.trim() : '');
+    const days = [text(order?.event_start), text(order?.event_end)].filter(Boolean).map(formatDay).filter(Boolean);
+
+    const filled = [
+      ['#orderNumber', text(order?.order_number)],
+      ['#eventName', text(order?.event_name)],
+      ['#eventDates', [...new Set(days)].join(' - ')],
+      ['#companyName', text(order?.organization)],
+      ['#primaryContactName', text(order?.contact_name)],
+      ['#contactEmail', text(order?.email)],
+      ['#contactPhone', text(order?.phone)],
+    ].map(([selector, value]) => fillFromOrder(selector, value)).some(Boolean);
+
+    if (!filled) {
+      showLinkNote(failed, 'warning');
+      return;
+    }
+
+    const ipads = Number.isInteger(order.ipads) && order.ipads > 0 ? `${order.ipads} iPad${order.ipads === 1 ? '' : 's'}` : '';
+    const shipTo = [text(order.ship_to_city), text(order.ship_to_state)].filter(Boolean).join(', ');
+    const facts = [ipads, shipTo && `ships to ${shipTo}`].filter(Boolean).join(', ');
+    showLinkNote(`We filled in what we know from your order${facts ? ` (${facts})` : ''}. Please check it and correct anything that is wrong.`);
   };
 
   const initLookupOrder = () => {
@@ -1525,7 +1639,8 @@
 
     const buildRow = (label, value) => {
       if (!value) return '';
-      return `<div class="cmi-review-item"><span class="cmi-review-label">${label}:</span><span class="cmi-review-value">${value}</span></div>`;
+      // Values are typed by the customer or come from their order: never HTML
+      return `<div class="cmi-review-item"><span class="cmi-review-label">${escapeHtml(label)}:</span><span class="cmi-review-value">${escapeHtml(value)}</span></div>`;
     };
 
     // Step 1: Order
@@ -1849,6 +1964,42 @@
     return data;
   };
 
+  /** Every attached file with its category, in the order it is uploaded. */
+  const collectFiles = () => {
+    const categories = {
+      wallpaperArtwork: 'wallpaper',
+      quickWallpaper: 'wallpaper',
+      pkgRegWallpaper: 'wallpaper',
+      pkgKioskWallpaper: 'wallpaper',
+      vpnProfile: 'vpn_profile',
+      configProfile: 'config_profile',
+      appLoginCredentials: 'credentials',
+      pkgRegLoginCredentials: 'credentials',
+      pkgLcLoginCredentials: 'credentials',
+      pkgPosLoginCredentials: 'credentials',
+      pkgKioskLoginCredentials: 'credentials',
+      mediaUpload: 'media',
+    };
+
+    return Object.entries(categories).flatMap(([id, category]) =>
+      [uploadedFiles.get(id)].flat().filter(file => file instanceof File).map(file => ({ file, category })));
+  };
+
+  /**
+   * The body for the Command Center: the form's fields, how many fields and files there are, so that a lost one is
+   * noticed, and the token of the order's own link. A Command Center from before FCCV-113 takes them as any other field.
+   */
+  const withReceipt = (data, files) => {
+    const sent = JSON.parse(JSON.stringify(data)); // fields without a value are not sent, so they don't count
+    return {
+      ...sent,
+      fieldsSent: Object.keys(sent).length,
+      filesSent: files.length,
+      formVersion: FORM_VERSION,
+      ...(link.token ? { linkToken: link.token } : {}),
+    };
+  };
+
   const submitForm = async () => {
     if (!validateStep('step-6')) return;
 
@@ -1862,6 +2013,7 @@
 
     try {
       const data = collectSubmissionData();
+      const files = collectFiles();
 
       let result;
       let submitSuccess = false;
@@ -1871,7 +2023,7 @@
         const res = await fetch(`${COMMAND_CENTER_URL}/api/dcr/submit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
+          body: JSON.stringify(withReceipt(data, files)),
         });
         result = await res.json();
         if (result.status === 'success' || result.status === 'partial' || result.status === 'pending_review' || result.status === 'submitted') {
@@ -1903,38 +2055,14 @@
 
       if (submitSuccess) {
         // Upload any attached files from the dropzone Map
-        const fileFieldMap = [
-          { id: 'wallpaperArtwork', category: 'wallpaper' },
-          { id: 'quickWallpaper', category: 'wallpaper' },
-          { id: 'pkgRegWallpaper', category: 'wallpaper' },
-          { id: 'pkgKioskWallpaper', category: 'wallpaper' },
-          { id: 'vpnProfile', category: 'vpn_profile' },
-          { id: 'configProfile', category: 'config_profile' },
-          { id: 'appLoginCredentials', category: 'credentials' },
-          { id: 'pkgRegLoginCredentials', category: 'credentials' },
-          { id: 'pkgLcLoginCredentials', category: 'credentials' },
-          { id: 'pkgPosLoginCredentials', category: 'credentials' },
-          { id: 'pkgKioskLoginCredentials', category: 'credentials' },
-          { id: 'mediaUpload', category: 'media' },
-        ];
-
         const submissionId = result?.id;
         if (submissionId) {
-          const formData = new FormData();
-          let hasFiles = false;
-          fileFieldMap.forEach(({ id: fileId, category }) => {
-            const stored = uploadedFiles.get(fileId);
-            if (!stored) return;
-            const files = Array.isArray(stored) ? stored : [stored];
-            files.forEach(file => {
-              if (file instanceof File) {
-                formData.append('files', file);
-                formData.append('categories', category);
-                hasFiles = true;
-              }
+          if (files.length) {
+            const formData = new FormData();
+            files.forEach(({ file, category }) => {
+              formData.append('files', file);
+              formData.append('categories', category);
             });
-          });
-          if (hasFiles) {
             try {
               const uploadRes = await fetch(`${COMMAND_CENTER_URL}/api/dcr/${submissionId}/upload`, {
                 method: 'POST',
@@ -3052,6 +3180,7 @@
     });
 
     goToStep(0, true); // Start at first step (index 0)
+    prefillFromLink(); // Not waited for: the form can be used meanwhile
 
     // Load dynamic DCR config from CC API before wiring up order lookup
     try {
