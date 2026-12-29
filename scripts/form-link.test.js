@@ -71,7 +71,8 @@ test.after(async () => {
   socket?.close();
   if (chrome) { const gone = new Promise(resolve => chrome.on('exit', resolve)); chrome.kill(); await gone; }
   site?.close();
-  if (profile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  // Chrome's helpers can still be writing for a moment. A folder left in /tmp is no failed test.
+  try { if (profile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* left there */ }
 });
 
 /**
